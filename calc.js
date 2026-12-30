@@ -28,7 +28,7 @@
   function analyze({ expenses, cats, ym, today, first, withoutSpecial }) {
     const live = ym === today.slice(0, 7), maxDay = live ? Number(today.slice(8)) : 0;
     const full = firstFullMonth(first);
-    const base = [1, 2, 3].map((n) => addMonth(ym, -n)).filter((m) => full && m >= full);
+    const base = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => addMonth(ym, -n)).filter((m) => full && m >= full);
     const now = totals(expenses, cats, ym, maxDay), past = base.map((m) => totals(expenses, cats, m, maxDay));
     const keys = new Set([now, ...past].flatMap(Object.keys));
     if (withoutSpecial) keys.delete('special');

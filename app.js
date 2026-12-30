@@ -5,7 +5,7 @@
   const today = () => C.iso(new Date());
   const blank = () => ({ id: null, newId: null, priv: false, date: today(), digits: '', kind: 'normal', cat: null, memo: '', payer: D ? D.me : null, forr: null, adding: false, newCat: '' });
   let api, D = null, cats = {}, loadedOn = '';
-  const S = { tab: 'in', busy: false, ym: null, ex: false, open: null, f: null, view: 'us', filter: 'all', lym: null, settling: false, todo: { title: '', when: 0, at: '', who: null }, set: null, rec: null, mode: 'pie', q: '' };
+  const S = { tab: 'in', busy: false, ym: null, ex: false, open: null, f: null, view: 'us', filter: 'all', lym: null, pay: null, todo: { title: '', when: 0, at: '', who: null }, set: null, rec: null, mode: 'pie', q: '' };
 
   function h(tag, props, ...kids) {
     const [name, ...cls] = tag.split('.'), el = name === 'svg' || name === 'path' ? document.createElementNS('http://www.w3.org/2000/svg', name) : document.createElement(name || 'div');
@@ -25,6 +25,9 @@
   const btn = (cls, text, fn, extra) => h('button' + cls, { type: 'button', onclick: fn, ...extra }, text);
   const name = (id) => (id === null ? '共通' : String(id).startsWith('name:') ? id.slice(5) : (D.members.find((m) => m.user_id === id) || { name: '？' }).name);
   const other = () => D.members.find((m) => m.user_id !== D.me) || null;
+  const full = (ym) => ym.slice(0, 4) + '年' + mon(ym);
+  const ymon = (ym) => (ym.slice(0, 4) === today().slice(0, 4) ? '' : ym.slice(0, 4) + '年') + mon(ym);
+  const allMonths = () => { const cur = today().slice(0, 7), low = C.addMonth(cur, -6), old = D.expenses.reduce((a, e) => (e.spent_on < a ? e.spent_on : a), cur).slice(0, 7), out = []; for (let m = old < low ? old : low; m <= cur; m = C.addMonth(m, 1)) out.push(m); return out; };
   const label = (s) => { const [y, m, d] = s.split('-').map(Number); return (y === new Date().getFullYear() ? '' : y + '年') + m + '月' + d + '日（' + '日月火水木金土'[new Date(y, m - 1, d).getDay()] + '）'; };
   // 費目のアイコン。設定で変えたものを優先し、無ければ名前から選ぶ
   const ICONS = [[/食費|食料|スーパー|自炊/, '🛒'], [/外食|レストラン|ランチ|昼食/, '🍽️'], [/日用/, '🧻'], [/こども|子ども|子供|保育|育児/, '🧸'], [/交通|電車|バス/, '🚃'], [/光熱|電気|ガス|水道/, '💡'], [/娯楽|趣味|エンタ/, '🎬'], [/ショッピング|買い物|服/, '🛍️'], [/車ローン/, '🚙'], [/駐車/, '🅿️'], [/^車/, '🚗'], [/家電/, '🔌'], [/祝|プレゼント|贈/, '🎁'], [/旅行/, '✈️'], [/医療|病院|薬/, '🏥'], [/家賃/, '🏠'], [/住まい|住宅|家具/, '🛋️'], [/保険/, '☂️'], [/通信|ネット|携帯|スマホ/, '📶'], [/貯金|貯蓄/, '🏦'], [/臨時/, '💥'], [/ペット|犬|猫/, '🐾'], [/美容/, '💇'], [/本|勉強|教育|学/, '📚'], [/サブスク|動画/, '📺'], [/税/, '🧾']];
@@ -73,9 +76,11 @@
     if (turn !== turns) return; // 後から始めた読み込みや保存のほうが新しい
     apply(d);
   }
-  let turns = 0;
+  let turns = 0, hasPast = false, pastOn = '';
   function apply(d) {
-    D = d; loadedOn = today();
+    D = d; loadedOn = today(); hasPast = !api.past;
+    const old = !d.outsider && api.past && api.past();
+    if (old) { const from = d.since || C.addMonth(today().slice(0, 7), -11) + '-01'; hasPast = old.since === from; d.expenses = d.expenses.concat(old.list.filter((e) => e.spent_on < from)); }
     if (!d || d.outsider) return;
     cats = Object.fromEntries(d.categories.map((c) => [c.id, c]));
     if (!S.f) S.f = blank();
@@ -88,35 +93,43 @@
   function donut(a) {
     const order = ['fixed', ...D.categories.filter((c) => c.kind === 'normal' && c.sort < 900).slice(0, 6).map((c) => c.id), 'special'];
     const color = (k) => COLORS[order.indexOf(k)] || GRAY, pct = (v) => { const p = v / a.total * 100; return p < 1 ? '1%未満' : Math.round(p) + '%'; };
-    const slices = order.map((k) => ({ c: color(k), v: (a.rows.find((r) => r.key === k) || { now: 0 }).now })), rest = a.total - slices.reduce((x, y) => x + y.v, 0);
-    slices.push({ c: GRAY, v: rest });
-    const R = 78, len = 2 * Math.PI * R, svg = h('svg.donut', { viewBox: '0 0 220 220', role: 'img', 'aria-label': '費用の内訳の円グラフ。金額は下の一覧にあります' }), ns = (t, p, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const [k, v] of Object.entries(p)) e.setAttribute(k, v); if (text) e.textContent = text; return e; };
-    let at = 0;
+    const icn = (k) => KICON[k] || ico(cats[k] || { name: 'その他' }), rows = a.rows.filter((r) => r.now > 0 && !order.includes(r.key));
+    const slices = order.map((k) => ({ c: color(k), i: icn(k), v: (a.rows.find((r) => r.key === k) || { now: 0 }).now })), rest = a.total - slices.reduce((x, y) => x + y.v, 0);
+    slices.push({ c: GRAY, i: rows.length === 1 ? icn(rows[0].key) : '🏷️', v: rest });
+    const M = 150, R = 88, W = 50, len = 2 * Math.PI * R, svg = h('svg.donut', { viewBox: '0 0 300 300', role: 'img', 'aria-label': '費用の内訳の円グラフ。金額は下の一覧にあります' }), ns = (t, p, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const [k, v] of Object.entries(p)) e.setAttribute(k, v); if (text) e.textContent = text; return e; };
+    const put = (x, y, size, text, fill, w) => svg.append(ns('text', { x, y, 'text-anchor': 'middle', 'font-size': size, 'font-weight': w || 700, fill, stroke: 'none' }, text));
+    let at = 0; const small = [];
     const live = slices.filter((x) => x.v > 0);
     for (const x of live) {
-      const f = x.v / a.total, gap = live.length > 1 ? Math.min(2, f * len / 3) : 0;
-      svg.append(ns('circle', { cx: 110, cy: 110, r: R, fill: 'none', stroke: x.c, 'stroke-width': 42, 'stroke-dasharray': Math.max(0, f * len - gap) + ' ' + len, 'stroke-dashoffset': -at * len, transform: 'rotate(-90 110 110)' }));
-      if (f >= 0.07) { const t = (at + f / 2) * 2 * Math.PI - Math.PI / 2; svg.append(ns('text', { x: 110 + R * Math.cos(t), y: 115 + R * Math.sin(t), 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 700, fill: x.c === '#f2a600' || x.c === '#ee7fac' || x.c === '#00b894' || x.c === GRAY ? '#0b0b0b' : '#ffffff', stroke: 'none' }, Math.round(f * 100) + '%')); }
+      const f = x.v / a.total, gap = live.length > 1 ? Math.min(2, f * len / 3) : 0, t = (at + f / 2) * 2 * Math.PI, p = pct(x.v);
+      svg.append(ns('circle', { cx: M, cy: M, r: R, fill: 'none', stroke: x.c, 'stroke-width': W, 'stroke-dasharray': Math.max(0, f * len - gap) + ' ' + len, 'stroke-dashoffset': -at * len, transform: 'rotate(-90 150 150)' }));
+      if (f >= 0.08) { const cx = M + R * Math.sin(t), cy = M - R * Math.cos(t); put(cx, cy, 18, x.i, '#000'); put(cx, cy + 16, 14, p, ['#f2a600', '#ee7fac', '#00b894', '#f47230', GRAY].includes(x.c) ? '#0b0b0b' : '#ffffff'); }
+      else small.push({ t, i: x.i, p });
       at += f;
     }
-    svg.append(ns('text', { x: 110, y: 103, 'text-anchor': 'middle', 'font-size': 13, fill: '#56607a', stroke: 'none' }, S.ex ? '特別費を除く' : '合計'), ns('text', { x: 110, y: 125, 'text-anchor': 'middle', 'font-size': 20, 'font-weight': 800, fill: '#17213a', stroke: 'none' }, yen(a.total)));
+    // 細い部分は外側に出す。近いもの同士は重ならないように離す
+    const need = 0.26; small.forEach((x) => { x.s = x.t; });
+    for (let n = 0; n < 40; n++) for (let k = 1; k < small.length; k++) { const d = need - (small[k].s - small[k - 1].s); if (d > 0.001) { small[k].s += d / 2; small[k - 1].s -= d / 2; } }
+    small.forEach((x) => { const o = R + W / 2, g = (r, t) => [M + r * Math.sin(t), M - r * Math.cos(t)], [x1, y1] = g(o + 1, x.t), [x2, y2] = g(o + 8, x.s), [cx, cy] = g(o + 21, x.s); svg.append(ns('path', { d: 'M' + x1 + ' ' + y1 + 'L' + x2 + ' ' + y2, stroke: '#9aa1b1', 'stroke-width': 1.5, fill: 'none' })); put(cx, cy, 13, x.i, '#000'); put(cx, cy + 12, 11, x.p.replace('未満', '↓'), '#17213a'); });
+    put(M, 143, 13, S.ex ? '特別費を除く' : '合計', '#56607a', 500); put(M, 166, 21, yen(a.total), '#17213a', 800);
     return { svg, color, pct };
   }
   function viewAna() {
-    const now = today(), cur = now.slice(0, 7), months = [6, 5, 4, 3, 2, 1, 0].map((n) => C.addMonth(cur, -n));
+    const now = today(), cur = now.slice(0, 7), months = allMonths();
     const a = C.analyze({ expenses: D.expenses, cats, ym: S.ym, today: now, first: D.first, withoutSpecial: S.ex });
-    const parts = months.map((m) => { const t = C.totals(D.expenses, cats, m), sp = S.ex ? 0 : t.special || 0, fx = t.fixed || 0; return { m, sp, fx, no: C.sum(t) - (t.special || 0) - fx }; });
+    const by = {}; D.expenses.forEach((e) => { (by[e.spent_on.slice(0, 7)] = by[e.spent_on.slice(0, 7)] || []).push(e); });
+    const parts = months.map((m) => { const t = C.totals(by[m] || [], cats, m), sp = S.ex ? 0 : t.special || 0, fx = t.fixed || 0; return { m, sp, fx, no: C.sum(t) - (t.special || 0) - fx }; });
     const top = Math.max(1, ...parts.map((p) => p.sp + p.fx + p.no)), px = (v) => Math.round(v / top * 84) + 'px', max = Math.max(1, ...a.rows.map((r) => Math.abs(r.diff ?? r.now)));
     const items = (k) => D.expenses.filter((e) => { const c = cats[e.category_id]; return e.spent_on.slice(0, 7) === S.ym && (!a.maxDay || Number(e.spent_on.slice(8)) <= a.maxDay) && (c && c.kind === 'normal' ? c.id : c ? c.kind : 'other') === k; }).sort((x, y) => y.amount - x.amount);
     const D1 = donut(a), pie = S.mode === 'pie';
     return [
       h('div.top', null,
-        h('div.small', null, (a.live ? label(now).replace(/（.*/, '') + 'まで' : mon(S.ym) + 'の支出') + (S.ex ? '（特別費を除く）' : '')),
+        h('div.small', null, (a.live ? label(now).replace(/（.*/, '') + 'まで' : ymon(S.ym) + 'の支出') + (S.ex ? '（特別費を除く）' : '')),
         h('h1.num', null, yen(a.total), h('small', null, '円')),
         h('div.diff.num', null, a.diff === null ? '比べる月はまだありません' : 'いつもより ' + signed(a.diff) + '円'),
-        h('div.months', null, parts.map((p) => h('button', { type: 'button', 'aria-pressed': String(p.m === S.ym), 'aria-label': mon(p.m) + ' ' + yen(p.sp + p.fx + p.no) + '円', onclick: () => go({ ym: p.m, open: null }) },
-          h('span.stack', null, h('span.s1', { css: { height: px(p.sp) } }), h('span.s2', { css: { height: px(p.no) } }), h('span.s3', { css: { height: px(p.fx) } })), mon(p.m)))),
-        h('div.legend', null, [['s1', '特別費'], ['s2', '普段'], ['s3', '固定費']].map(([c, t]) => h('span', null, h('i.' + c), t)))),
+        h('div.months', { onscroll: (e) => { S.mx = e.target.scrollLeft; }, tabindex: '-1' }, parts.map((p) => h('button', { type: 'button', 'aria-pressed': String(p.m === S.ym), 'aria-label': ymon(p.m) + ' ' + yen(p.sp + p.fx + p.no) + '円', onclick: () => go({ ym: p.m, open: null }) },
+          h('span.stack', null, h('span.s1', { css: { height: px(p.sp) } }), h('span.s2', { css: { height: px(p.no) } }), h('span.s3', { css: { height: px(p.fx) } })), h('span', null, mon(p.m)), h('span.yr', null, p.m.endsWith('-01') || p.m === months[0] ? p.m.slice(0, 4) + '年' : '')))),
+        h('div.legend', null, [['s1', '特別費'], ['s2', '普段'], ['s3', '固定費']].map(([c, t]) => h('span', null, h('i.' + c), t)), h('span.swipe', null, hasPast ? '← 横にスライドで過去' : '過去を読み込み中…'))),
       h('p.verdict', null, a.verdict),
       h('div.seg.g2', null, pick('', pie, '内訳', () => go({ mode: 'pie', open: null })), pick('', !pie, 'いつもとの差', () => go({ mode: 'diff', open: null }))),
       pie && a.total > 0 && D1.svg,
@@ -125,10 +138,10 @@
         h('div.row.between.small', null, h('span', null, pie || a.diff === null ? '金額' : 'いつもとの差'), h('span', null, '押すと明細')),
         h('div.list', null, (pie ? a.rows.filter((r) => r.now).sort((x, y) => y.now - x.now) : a.rows).map((r) => { const v = r.diff ?? r.now, open = S.open === r.key, list = open ? items(r.key) : []; return h('div', null,
           pie ? h('button.pierow', { type: 'button', 'aria-expanded': String(open), onclick: () => go({ open: open ? null : r.key }) }, h('i', { css: { background: D1.color(r.key) } }), h('span', null, (KICON[r.key] || ico(cats[r.key])) + ' ' + r.name), h('span.num', null, yen(r.now) + '円'), h('span.num.small', null, D1.pct(r.now))) :
-          h('button.diffrow' + (r.diff > 0 ? '.up' : ''), { type: 'button', 'aria-expanded': String(open), onclick: () => go({ open: open ? null : r.key }) }, h('span', null, r.name), h('span.bar', { css: { width: Math.abs(v) / max * 100 + '%' } }), h('span.num', null, r.diff === null ? yen(v) : signed(v))),
+          h('button.diffrow' + (r.diff > 0 ? '.up' : ''), { type: 'button', 'aria-expanded': String(open), onclick: () => go({ open: open ? null : r.key }) }, h('span', null, (KICON[r.key] || ico(cats[r.key] || { name: r.name })) + ' ' + r.name), h('span.bar', { css: { width: Math.abs(v) / max * 100 + '%' } }), h('span.num', null, r.diff === null ? yen(v) : signed(v), r.diff !== null && r.usual > 0 && h('small', null, (r.diff > 0 ? '+' : r.diff < 0 ? '−' : '±') + Math.round(Math.abs(r.diff) / r.usual * 100) + '%'))),
           open && h('div.detail', null, h('div.row.between.small', null, h('span', null, '今回 ' + yen(r.now) + '円'), r.usual !== null && h('span', null, 'いつも ' + yen(r.usual) + '円')),
             list.length ? list.map((e) => h('div.row.between', null, h('span', null, Number(e.spent_on.slice(8)) + '日 ' + (e.memo || cats[e.category_id].name), e.provisional && kari()), h('span.num', null, yen(e.amount)))) : h('span', null, 'この月の記録はありません'))); }))),
-      a.base.length > 0 && h('p.small', null, '「いつも」は' + [...a.base].reverse().map(mon).join('・') + 'の平均です。' + (a.live ? '今月は、各月の' + a.maxDay + '日時点どうしで比べています。' : ''))];
+      a.base.length > 0 && h('p.small', null, '「いつも」は、直前の' + a.base.length + 'か月（' + full(a.base[a.base.length - 1]) + '〜' + full(a.base[0]) + '）の平均です。' + (a.live ? '今月は、各月の' + a.maxDay + '日時点どうしで比べています。' : ''))];
   }
 
   /* ---- 入力 ---- */
@@ -203,19 +216,16 @@
   function viewList() {
     const cur = today().slice(0, 7), src = D.expenses.filter((e) => e.spent_on.slice(0, 7) === S.lym);
     const month = S.filter === 'all' ? src : src.filter((e) => cats[e.category_id].kind === S.filter), used = src.filter((e) => cats[e.category_id].kind === 'normal').reduce((a, e) => a + e.amount, 0), left = D.house.budget - used;
-    const o = other(), due = o ? C.settlement(D.totals, D.me, o.user_id) : 0, from = due > 0 ? o.user_id : D.me, to = due > 0 ? D.me : o && o.user_id, last = D.settlements[0];
+    const o = other(), due = o ? C.settlement(D.totals, D.me, o.user_id) : 0, from = due > 0 ? o.user_id : D.me, to = due > 0 ? D.me : o && o.user_id;
     const edit = editExpense, q = S.q.trim().toLowerCase(), found = q ? D.expenses.filter((e) => (e.memo + ' ' + cats[e.category_id].name).toLowerCase().includes(q)) : [];
-    const list = q ? found : month, line = (e) => { const c = cats[e.category_id]; return h('button.tx', { type: 'button', onclick: () => edit(e) }, h('b.num', null, q ? Number(e.spent_on.slice(5, 7)) + '/' + Number(e.spent_on.slice(8)) : String(Number(e.spent_on.slice(8))), !q && h('small', null, '日')), h('span.row', null, h('span.emo', { 'aria-hidden': 'true' }, ico(c)), h('span', null, h('div', null, e.memo || c.name, e.provisional && kari()), h('div.small' + (c.kind === 'special' ? '.hot' : ''), null, (c.kind === 'special' ? '特別費・' : '') + c.name + '・' + name(e.paid_by) + (e.paid_for ? '（' + name(e.paid_for) + 'の分）' : '')))), h('span.num', null, yen(e.amount))); };
-    const find = h('form.row', { onsubmit: (e) => { e.preventDefault(); go({ q: document.getElementById('q').value }); } }, h('input', { id: 'q', type: 'search', class: 'grow', placeholder: 'メモや費目で検索（12か月分）', 'aria-label': '明細を検索', value: S.q }), h('button.btn.main', { type: 'submit' }, '検索'), q && btn('.icon', '×', () => go({ q: '' }), { 'aria-label': '検索をやめる' }));
+    const list = q ? found : month, line = (e) => { const c = cats[e.category_id]; return h('button.tx', { type: 'button', onclick: () => edit(e) }, h('b.num' + (q ? '.dt' : ''), null, q ? (e.spent_on.slice(0, 4) === today().slice(0, 4) ? '' : e.spent_on.slice(2, 4) + '/') + Number(e.spent_on.slice(5, 7)) + '/' + Number(e.spent_on.slice(8)) : String(Number(e.spent_on.slice(8))), !q && h('small', null, '日')), h('span.row', null, h('span.emo', { 'aria-hidden': 'true' }, ico(c)), h('span', null, h('div', null, e.memo || c.name, e.provisional && kari()), h('div.small' + (c.kind === 'special' ? '.hot' : ''), null, (c.kind === 'special' ? '特別費・' : '') + c.name + '・' + name(e.paid_by) + (e.paid_for ? '（' + name(e.paid_for) + 'の分）' : '')))), h('span.num', null, yen(e.amount))); };
+    const find = h('form.row', { onsubmit: (e) => { e.preventDefault(); go({ q: document.getElementById('q').value }); } }, h('input', { id: 'q', type: 'search', class: 'grow', placeholder: 'メモや費目で検索', 'aria-label': '明細を検索', value: S.q }), h('button.btn.main', { type: 'submit' }, '検索'), q && btn('.icon', '×', () => go({ q: '' }), { 'aria-label': '検索をやめる' }));
     if (q) return [h('h1', null, '「' + S.q.trim() + '」の記録'), find, h('p', null, yen(found.length) + '件・合計 ', h('span.strong.num', null, yen(found.reduce((a, e) => a + e.amount, 0)) + '円')), found.length ? h('div.list', null, found.slice(0, 200).map(line)) : h('p.small', null, '見つかりませんでした。')];
     return [
-      h('div.row.between', null, btn('.icon', '‹', () => go({ lym: C.addMonth(S.lym, -1) }), { 'aria-label': '前の月', disabled: S.lym <= C.addMonth(cur, -11) }), h('h1', null, mon(S.lym) + 'の明細'), btn('.icon', '›', () => go({ lym: C.addMonth(S.lym, 1) }), { 'aria-label': '次の月', disabled: S.lym >= cur })),
+      h('div.row.between', null, btn('.icon', '‹', () => go({ lym: C.addMonth(S.lym, -1) }), { 'aria-label': '前の月', disabled: S.lym <= allMonths()[0] }), h('h1', null, ymon(S.lym) + 'の明細'), btn('.icon', '›', () => go({ lym: C.addMonth(S.lym, 1) }), { 'aria-label': '次の月', disabled: S.lym >= cur })),
       D.house.budget ? h('div', null, h('div.row.between', null, h('span', null, left >= 0 ? '普段の予算 残り' : '普段の予算 超過'), h('span.mid.num', null, yen(Math.abs(left)) + '円')), h('div.meter' + (left < 0 ? '.over' : ''), null, h('i', { css: { width: Math.min(100, used / D.house.budget * 100) + '%' } })), h('div.small', null, yen(D.house.budget) + '円のうち ' + yen(used) + '円を使用')) : h('p.small', null, '普段の支出 ' + yen(used) + '円。予算は「設定」で決められます。'),
       h('div.note.peach', null, !o ? h('span', null, 'もう1人がまだアプリを開いていません。開くと精算額が出ます。') : [
-        h('div.row.between', null, h('span.strong', null, due ? name(from) + 'から' + name(to) + 'へ ' + yen(Math.abs(due)) + '円' : '精算はありません'), due !== 0 && !S.settling && btn('.btn', '精算した', () => go({ settling: true }))),
-        S.settling && due !== 0 && h('div.g2', null, btn('.btn', 'やめる', () => go({ settling: false })), btn('.btn.main', yen(Math.abs(due)) + '円を渡した', () => run(async () => { await api.insert('settlements', { id: uuid(), settled_on: today(), from_user: from, to_user: to, amount: Math.abs(due) }); S.settling = false; }, '精算を記録しました'))),
-        h('div.small', null, '「ふたり」の分は半分ずつ、「相手の分」は全額で計算した累計です。'),
-        last && h('div.row.between.small', null, h('span', null, '前回 ' + label(last.settled_on).replace(/（.*/, '') + '：' + yen(last.amount) + '円'), btn('.btn', '取り消す', () => run(() => api.remove('settlements', last.id), '前回の精算を取り消しました')))]),
+        h('div.row.between', null, h('span.strong', null, due ? name(from) + 'から' + name(to) + 'へ ' + yen(Math.abs(due)) + '円' : '貸し借りなし（精算済み）'), btn('.btn', '精算を見る', () => go({ tab: 'pay', pay: null })))]),
       h('div.g4', null, [['all', 'すべて'], ...KINDS].map(([k, t]) => pick('.btn', S.filter === k, t, () => go({ filter: k })))),
       find,
       list.length ? h('div.list', null, list.map(line)) : h('p.small', null, '記録はまだありません。'),
@@ -244,6 +254,41 @@
   }
 
   /* ---- 過去の記録（Spend Together のCSV） ---- */
+  /* ---- 精算（貸し借りと送金） ---- */
+  function viewPay() {
+    const o = other(); if (!o) return [h('h1', null, '精算'), h('p', null, 'もう1人がまだ登録されていません。')];
+    const A = D.me, B = o.user_id, due = C.settlement(D.totals, A, B), amt = Math.abs(due), from = due > 0 ? B : A, to = due > 0 ? A : B, p = S.pay, set = (x) => { Object.assign(p, x); draw(); };
+    const all = D.settlements, open = all.find((s) => s.id.startsWith('open-')), sent = all.filter((s) => s !== open), half = (u) => yen(Math.round(D.totals[u].paid / 2)) + '円', moved = (u) => yen(sent.filter((s) => s.from_user === u).reduce((a, s) => a + s.amount, 0)) + '円';
+    const row = (t, a, b) => h('div.payrow', null, h('span', null, t), h('b.num', null, a), h('b.num', null, b)), way = (a, b) => name(a) + ' → ' + name(b);
+    if (p) {
+      const save = () => {
+        const n = num(p.amount); if (!(n > 0 && n < 1e8)) return toast('金額を入れてください');
+        if (!p.date || p.date > today()) return toast('日付を選んでください');
+        // 開始時の貸し借り：「AがBに返す」は、「BからAに渡っている」のと同じ
+        const f = p.open ? p.to : p.from, t = p.open ? p.from : p.to;
+        p.newId = p.newId || (p.open ? 'open-' : '') + uuid();
+        run(async () => { await api.insert('settlements', { id: p.newId, settled_on: p.date, from_user: f, to_user: t, amount: n }); S.pay = null; }, p.open ? 'これまでの貸し借りを登録しました' : '送金を記録しました');
+      };
+      return [h('h1', null, p.open ? 'これまでの貸し借り' : '送金を記録'),
+        p.open && h('p', null, '前のアプリに残っている、まだ返していない金額を入れてください。'),
+        h('div.who', null, h('span.strong', null, p.open ? '誰が返す？' : '誰が送った？'), h('div.seg.g2', null, [[A, B], [B, A]].map(([a, b]) => pick('', p.from === a, way(a, b), () => set({ from: a, to: b }))))),
+        h('label', null, '金額', h('input', { id: 'pamount', inputmode: 'numeric', value: p.amount, placeholder: '0', oninput: (e) => { const n = num(e.target.value); p.amount = e.target.value = n ? yen(n) : ''; } })),
+        !p.open && h('label', null, '送った日', h('input', { id: 'pdate', type: 'date', value: p.date, max: today(), onchange: (e) => { p.date = e.target.value; } })),
+        h('div.g2', null, btn('.btn', 'やめる', () => go({ pay: null })), btn('.btn.main', p.open ? '登録' : '送金を記録', save))];
+    }
+    return [h('h1', null, '精算'),
+      h('div.note' + (due ? '.peach' : '.blue'), null, h('span', null, due ? '今の貸し借り' : '今の貸し借りはありません'), h('div.row.between', null, h('span.strong', null, due ? way(from, to) : '精算済み'), h('span.big.num', null, yen(amt) + '円')), h('span.small', null, due ? name(from) + 'が' + yen(amt) + '円送ると、負担がちょうど同じになります。' : '負担はちょうど同じです。')),
+      btn('.btn.main', '送金を記録', () => go({ pay: { from, to, amount: amt ? yen(amt) : '', date: today() } })),
+      h('h2', null, '計算のもと'),
+      h('div.list', null, row('', name(A), name(B)), open && row('開始時に返す額', open.to_user === A ? yen(open.amount) + '円' : '0円', open.to_user === B ? yen(open.amount) + '円' : '0円'), row('相手の分を立て替え', half(A), half(B)), row('送金した額', moved(A), moved(B))),
+      h('p.small', null, '「ふたり」の支払いは半分、「相手の分」は全額を、立て替えとして数えます。前のアプリから取り込んだ記録は、ここには入りません。'),
+      h('h2', null, '送金の履歴'),
+      sent.length ? h('div.list', null, sent.map((s) => h('div.pay', null, h('div', null, h('div.strong', null, way(s.from_user, s.to_user)), h('div.small', null, label(s.settled_on).replace(/（.*/, '')), s.note && h('span.tag' + (s.note === '精算済み' ? '.done' : ''), null, s.note.replace(/\d+/, (n) => yen(Number(n))))), h('b.num', null, yen(s.amount) + '円'), btn('.icon', '×', () => { run(() => api.remove('settlements', s.id), '送金の記録を消しました', () => api.insert('settlements', { id: s.id, settled_on: s.settled_on, from_user: s.from_user, to_user: s.to_user, amount: s.amount })); }, { 'aria-label': yen(s.amount) + '円の送金を消す' })))) : h('p.small', null, 'まだありません。送金したら「送金を記録」を押してください。'),
+      h('h2', null, 'これまでの貸し借り'),
+      open ? h('div.row.between', null, h('span', null, '開始時：' + way(open.to_user, open.from_user) + ' ' + yen(open.amount) + '円'), btn('.btn', '取り消す', () => run(() => api.remove('settlements', open.id), '開始時の貸し借りを取り消しました')))
+        : [h('p.small', null, '前のアプリで残っている貸し借りがあれば、引き継げます。登録しないと0円から始まります。'), btn('.btn.add', '＋ これまでの貸し借りを登録', () => go({ pay: { open: true, from: A, to: B, amount: '', date: today() } }))]];
+  }
+
   /* ---- 固定費 ---- */
   function viewFix() {
     const r = S.rec, ym = today().slice(0, 7), set = (o) => { Object.assign(r, o); draw(); }, list = [...D.recurring].sort((a, b) => a.day - b.day);
@@ -279,6 +324,15 @@
       h('p.small', null, '決めた日を過ぎてアプリを開くと、自動で記録されます。押すと変更できます。「仮」の金額は、確定するたびに前回の金額に変わります。')];
   }
 
+  /* ---- CSV ---- */
+  async function saveCsv() {
+    const who = (id) => (id === null || id === undefined ? '共通' : name(id));
+    const rows = [['日付', '種類', '費目', '金額', 'メモ', '誰が払った', '誰のため', '状態'], ...[...D.expenses].sort((a, b) => (a.spent_on < b.spent_on ? -1 : 1)).map((e) => { const c = cats[e.category_id] || { kind: 'normal', name: 'その他' }; return [e.spent_on, KNAME[c.kind], c.name, e.amount, e.memo, who(e.paid_by), e.paid_for ? name(e.paid_for) : 'ふたり', e.provisional ? '仮' : '']; })];
+    const file = new File([C.csv(rows)], '家計簿_' + today() + '.csv', { type: 'text/csv' });
+    if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('書き出せませんでした'); } return; }
+    const a = h('a', { href: URL.createObjectURL(file), download: file.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); toast('CSVを書き出しました');
+  }
+
   /* ---- 設定 ---- */
   function viewSet() {
     const me = D.members.find((m) => m.user_id === D.me), s = (S.set = S.set || { name: me.name, budget: D.house.budget ? yen(D.house.budget) : '', kind: 'normal', edit: null, cname: '' }), set = (o) => { Object.assign(s, o); draw(); };
@@ -290,11 +344,12 @@
       h('div.list', null, D.categories.filter((c) => c.kind === s.kind).map((c) => s.edit === c.id ? h('div.row', { css: { padding: '8px 0' } }, field('cicon', 'cicon', { maxlength: 8, class: 'emoin', 'aria-label': 'アイコン（絵文字）' }), field('cname', 'cname', { maxlength: 10, class: 'grow', 'aria-label': '費目の名前' }), btn('.btn.main', '保存', () => { const n = s.cname.trim(); if (n) run(async () => { await api.update('categories', c.id, { icon: s.cicon.trim(), name: n }); s.edit = null; }, '費目を変えました'); }), btn('.icon', '×', () => set({ edit: null }), { 'aria-label': 'やめる' }))
         : h('div.row.between', { css: { padding: '6px 0' } }, h('span.strong' + (c.hidden ? '.small' : ''), null, ico(c) + ' ' + c.name + (c.hidden ? '（非表示）' : '')), h('span.row', null, btn('.btn', '変更', () => set({ edit: c.id, cname: c.name, cicon: ico(c) }), { 'aria-label': c.name + 'の名前とアイコンを変える' }), btn('.btn', c.hidden ? '表示する' : '隠す', () => { if (!c.hidden && D.categories.filter((x) => x.kind === c.kind && !x.hidden).length < 2) return toast('最後の1つは隠せません'); run(() => api.update('categories', c.id, { hidden: !c.hidden })); }))))),
       
+      h('h2', null, 'CSVで書き出す'), h('p.small', null, 'すべての記録を1つのファイルにします。ExcelやNumbersで開けます。'), btn('.btn', hasPast ? 'CSVを書き出す（' + yen(D.expenses.length) + '件）' : '過去の記録を読み込み中…', saveCsv, { disabled: !hasPast }),
       h('h2', null, '記録の保存先'), h('p.small', null, '記録は、このアプリのスプレッドシートに保存されています。金額やメモは表で直接直せます。費目や表示名を変えるときは、表ではなく、この画面から変えてください。控えが必要なときは、スプレッドシートの「ファイル」→「ダウンロード」で保存できます。')];
   }
 
   /* ---- 全体 ---- */
-  const TABS = [['in', '入力', 'M12 5v14M5 12h14', viewIn], ['ana', '分析', 'M4 20V11M10 20V4M16 20v-7M21 20H3', viewAna], ['list', '明細', 'M5 6h14M5 12h14M5 18h9', viewList], ['fix', '固定費', 'M5 6h14v14H5zM5 10h14M9 3v4M15 3v4M9 15l2 2 4-4', viewFix], ['todo', 'ToDo', 'M4 12l5 5L20 6', viewTodo], ['set', '設定', 'M4 8h9M19 8h1M4 16h1M11 16h9M13 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0', viewSet]];
+  const TABS = [['in', '入力', 'M12 5v14M5 12h14', viewIn], ['ana', '分析', 'M4 20V11M10 20V4M16 20v-7M21 20H3', viewAna], ['list', '明細', 'M5 6h14M5 12h14M5 18h9', viewList], ['pay', '精算', 'M4 8h15l-4-4M20 16H5l4 4', viewPay], ['fix', '固定費', 'M5 6h14v14H5zM5 10h14M9 3v4M15 3v4M9 15l2 2 4-4', viewFix], ['todo', 'ToDo', 'M4 12l5 5L20 6', viewTodo], ['set', '設定', 'M4 8h9M19 8h1M4 16h1M11 16h9M13 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0', viewSet]];
   let drawn = '';
   const go = (o) => { Object.assign(S, o); draw(); };
   function draw() {
@@ -302,8 +357,10 @@
     if (D.outsider) return message('この家計簿には登録されていません。');
     const old = app.querySelector('main'), at = old && drawn === S.tab ? old.scrollTop : 0, focus = document.activeElement && document.activeElement.id;
     const main = h('main', null, api.demo && S.tab !== 'ana' && h('div.demo', null, 'お試しモード：数字は架空で、閉じると消えます'), TABS.find((t) => t[0] === S.tab)[3]());
-    app.replaceChildren(main, h('nav', { 'aria-label': '画面' }, TABS.map(([k, n, d]) => h('button', { type: 'button', 'aria-pressed': String(S.tab === k), onclick: () => { if (S.tab === 'in' && S.f.id && k !== 'in') S.f = blank(); go({ tab: k, rec: null, set: null, settling: false, q: '' }); } }, icon(d), n))));
+    app.replaceChildren(main, h('nav', { 'aria-label': '画面' }, TABS.map(([k, n, d]) => h('button', { type: 'button', 'aria-pressed': String(S.tab === k), onclick: () => { if (S.tab === 'in' && S.f.id && k !== 'in') S.f = blank(); go({ tab: k, rec: null, set: null, pay: null, q: '' }); } }, icon(d), n))));
     main.scrollTop = at; drawn = S.tab;
+    const ms = main.querySelector('.months');
+    if (ms) { const w = ms.scrollWidth; if (S.mx === undefined || S.mx === null) S.mx = w; else if (S.mw && S.mw !== w) S.mx += w - S.mw; S.mw = w; ms.scrollLeft = S.mx; }
     if (focus && focus !== 'app') { const el = document.getElementById(focus); if (el) el.focus({ preventScroll: true }); }
   }
   function message(text, out) { app.replaceChildren(h('main', null, h('div.form', null, h('h1', null, 'ふたりの家計簿'), h('p', null, text), btn('.btn.main', 'もう一度開く', () => { app.replaceChildren(h('p.wait', null, '読み込んでいます…')); start(); })))); }
@@ -313,7 +370,7 @@
     const last = api.last && api.last();
     if (last) { try { apply(last); draw(); } catch { D = null; S.f = null; } }
     if (D) return refresh(true);
-    try { await load(); draw(); } catch (e) { if (/badkey/.test(String(e && e.message))) return askKey('この専用リンクは使えなくなっています。新しいリンクを貼ってください。'); message(reason(e)); }
+    try { await load(); draw(); loadPast(); } catch (e) { if (/badkey/.test(String(e && e.message))) return askKey('この専用リンクは使えなくなっています。新しいリンクを貼ってください。'); message(reason(e)); }
   }
   function askKey(text) {
     const input = h('input', { id: 'key', placeholder: '専用リンクを貼る', 'aria-label': '専用リンク', autocomplete: 'off', autocapitalize: 'off' });
@@ -333,6 +390,13 @@
       if (/badkey/.test(String(e && e.message))) { D = null; return askKey('この専用リンクは使えなくなっています。新しいリンクを貼ってください。'); }
       if (first) toast('最新の内容に更新できませんでした。前回の内容を表示しています。');
     } finally { app.classList.remove('sync'); }
+    loadPast();
+  }
+  // 古い記録は、画面が使えるようになってから裏で読む
+  async function loadPast() {
+    if (!api.getPast || !D || D.outsider || (hasPast && pastOn === today())) return;
+    const typing = () => { const el = document.activeElement; return S.busy || (el && /INPUT|SELECT/.test(el.tagName)); };
+    try { await api.getPast(); pastOn = today(); const from = D.since || C.addMonth(today().slice(0, 7), -11) + '-01', had = hasPast ? D.expenses.length : -1; hasPast = true; D.expenses = D.expenses.filter((e) => e.spent_on >= from).concat(api.past().list.filter((e) => e.spent_on < from)); if (!typing() && (S.tab === 'ana' || S.tab === 'list' || S.tab === 'set') && had !== D.expenses.length) draw(); } catch { /* 次に開いたときに読む */ }
   }
   window.addEventListener('hashchange', () => location.reload());
   start();

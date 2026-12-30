@@ -18,11 +18,17 @@
       return out.data;
     };
     // 前回の内容の控え。開いた瞬間に出すためだけに使い、鍵が違えば使わない
-    const SAVED = 'futari-kakeibo-last', forget = () => { try { localStorage.removeItem(SAVED); } catch { /* なし */ } };
+    const SAVED = 'futari-kakeibo-last', PAST = 'futari-kakeibo-past', forget = () => { try { localStorage.removeItem(SAVED); localStorage.removeItem(PAST); } catch { /* なし */ } };
     let fresh = null;
-    const write = async (op, table, id, row) => { fresh = await call('write', op, table, id, row); };
+    const write = async (op, table, id, row) => { fresh = await call('write', op, table, id, row); if (past && ((table === 'expenses' && (past.rows.some((r) => r[0] === id) || (row && row.spent_on && row.spent_on < past.since))) || (table === 'categories' && row && row.name))) await getPast(); };
+    // 直近12か月より前の記録。めったに変わらないので、控えを使い、開くたびに裏で1回だけ取り直す
+    let past = null;
+    const okPast = (x) => x && typeof x.since === 'string' && Array.isArray(x.rows) && Array.isArray(x.dict);
+    async function getPast() { const x = await call('older'); if (!okPast(x)) throw new Error('過去の記録を読めませんでした'); past = x; try { localStorage.setItem(PAST, JSON.stringify({ k: key, d: x })); } catch { /* 控えなしでも動く */ } }
+    try { const x = JSON.parse(localStorage.getItem(PAST) || 'null'); if (x && x.k === key && okPast(x.d)) past = x.d; } catch { /* こわれた控えは使わない */ }
     return {
-      demo: false,
+      demo: false, getPast,
+      past: () => (past ? { since: past.since, list: past.rows.map(([id, spent_on, c, amount, memo, by, to, kari]) => ({ id, spent_on, category_id: past.dict[c], amount, memo, paid_by: past.dict[by], paid_for: past.dict[to], provisional: !!kari })) } : null),
       last() { try { const x = JSON.parse(localStorage.getItem(SAVED) || 'null'); if (x && x.k === key && x.d && Array.isArray(x.d.expenses) && Array.isArray(x.d.members) && Array.isArray(x.d.categories)) return x.d; } catch { /* こわれた控えは使わない */ } forget(); return null; },
       async load() { if (fresh) { const d = fresh; fresh = null; return d; } return call('load'); },
       insert: (t, row) => write('insert', t, row.id, row),
