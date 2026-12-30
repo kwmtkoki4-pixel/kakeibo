@@ -13,13 +13,17 @@
         const res = await fetch(window.API, { method: 'POST', body: JSON.stringify({ key, fn, args }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: stop.signal });
         out = JSON.parse(await res.text());
       } catch { throw new Error('NetworkError: 通信できませんでした'); } finally { clearTimeout(timer); }
-      if (!out.ok) throw new Error(out.error);
+      if (!out.ok) { if (out.error === 'badkey') forget(); throw new Error(out.error); }
+      if (out.data && out.data.expenses) try { localStorage.setItem(SAVED, JSON.stringify({ k: key, d: out.data })); } catch { /* 控えを残せないときは、毎回読み込む */ }
       return out.data;
     };
+    // 前回の内容の控え。開いた瞬間に出すためだけに使い、鍵が違えば使わない
+    const SAVED = 'futari-kakeibo-last', forget = () => { try { localStorage.removeItem(SAVED); } catch { /* なし */ } };
     let fresh = null;
     const write = async (op, table, id, row) => { fresh = await call('write', op, table, id, row); };
     return {
       demo: false,
+      last() { try { const x = JSON.parse(localStorage.getItem(SAVED) || 'null'); if (x && x.k === key && x.d && Array.isArray(x.d.expenses) && Array.isArray(x.d.members) && Array.isArray(x.d.categories)) return x.d; } catch { /* こわれた控えは使わない */ } forget(); return null; },
       async load() { if (fresh) { const d = fresh; fresh = null; return d; } return call('load'); },
       insert: (t, row) => write('insert', t, row.id, row),
       update: (t, id, patch) => write('update', t, id, patch),

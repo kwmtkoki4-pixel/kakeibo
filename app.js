@@ -69,7 +69,12 @@
     } finally { S.busy = false; app.classList.remove('busy'); }
   }
   async function load() {
-    const d = await api.load();
+    const turn = ++turns, d = await api.load();
+    if (turn !== turns) return; // 後から始めた読み込みや保存のほうが新しい
+    apply(d);
+  }
+  let turns = 0;
+  function apply(d) {
     D = d; loadedOn = today();
     if (!d || d.outsider) return;
     cats = Object.fromEntries(d.categories.map((c) => [c.id, c]));
@@ -305,6 +310,9 @@
   async function start() {
     api = window.openData();
     if (!api) return askKey();
+    const last = api.last && api.last();
+    if (last) { try { apply(last); draw(); } catch { D = null; S.f = null; } }
+    if (D) return refresh(true);
     try { await load(); draw(); } catch (e) { if (/badkey/.test(String(e && e.message))) return askKey('この専用リンクは使えなくなっています。新しいリンクを貼ってください。'); message(reason(e)); }
   }
   function askKey(text) {
@@ -314,9 +322,18 @@
   // 開き直したとき、相手の記録を取り込む。入力中の内容は消さない
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !D || D.outsider || api.demo || S.busy) return;
-    const was = loadedOn;
-    try { await load(); if (D && was !== today() && S.f && !S.f.id && !S.f.digits) { S.f = blank(); S.ym = S.lym = today().slice(0, 7); } const el = document.activeElement; if (!el || !/INPUT|SELECT/.test(el.tagName)) draw(); } catch { /* 電波が無いときは、前の表示のまま */ }
+    refresh(false);
   });
+  // 前の内容を出したまま、裏で最新にする。入力中の内容は消さない
+  async function refresh(first) {
+    const was = loadedOn, before = JSON.stringify(D);
+    app.classList.add('sync');
+    try { await load(); if (D && was !== today() && S.f && !S.f.id && !S.f.digits) { S.f = blank(); S.ym = S.lym = today().slice(0, 7); } const el = document.activeElement; if (JSON.stringify(D) !== before || was !== today()) { if (!el || !/INPUT|SELECT/.test(el.tagName)) draw(); } }
+    catch (e) {
+      if (/badkey/.test(String(e && e.message))) { D = null; return askKey('この専用リンクは使えなくなっています。新しいリンクを貼ってください。'); }
+      if (first) toast('最新の内容に更新できませんでした。前回の内容を表示しています。');
+    } finally { app.classList.remove('sync'); }
+  }
   window.addEventListener('hashchange', () => location.reload());
   start();
 })();
