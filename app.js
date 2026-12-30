@@ -5,7 +5,7 @@
   const today = () => C.iso(new Date());
   const blank = () => ({ id: null, newId: null, priv: false, date: today(), digits: '', kind: 'normal', cat: null, memo: '', payer: D ? D.me : null, forr: null, adding: false, newCat: '' });
   let api, D = null, cats = {}, loadedOn = '';
-  const S = { tab: 'in', busy: false, ym: null, ex: false, open: null, f: null, view: 'us', filter: 'all', lym: null, pay: null, todo: { title: '', when: 0, at: '', who: null }, set: null, rec: null, mode: 'pie', q: '' };
+  const S = { tab: 'in', busy: false, ym: null, ex: false, open: null, f: null, view: 'us', filter: 'all', lym: null, pay: null, rc: null, todo: { title: '', when: 0, at: '', who: null }, set: null, rec: null, mode: 'pie', q: '' };
 
   function h(tag, props, ...kids) {
     const [name, ...cls] = tag.split('.'), el = name === 'svg' || name === 'path' ? document.createElementNS('http://www.w3.org/2000/svg', name) : document.createElement(name || 'div');
@@ -158,7 +158,59 @@
     return Object.entries(n).filter(([, v]) => v > 1).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([m]) => m);
   }
   const editExpense = (e) => { hide(); const c = cats[e.category_id]; S.f = { ...blank(), id: e.id, date: e.spent_on, digits: String(e.amount), kind: c.kind, cat: c.id, memo: e.memo, payer: e.paid_by, forr: e.paid_for || null, kari: !!e.provisional }; go({ tab: 'in' }); };
+  // 最初の画面の一番上：今の貸し借りと、レシートのボタン
+  function topRow() {
+    const o = other(), due = o ? C.settlement(D.totals, D.me, o.user_id) : 0;
+    return h('div.toprow', null,
+      o && h('button.owe' + (due ? '' : '.zero'), { type: 'button', onclick: () => go({ tab: 'pay', pay: null }) }, h('span', null, h('span.small', null, due ? '貸し借り　' + (due > 0 ? name(o.user_id) + ' → ' + name(D.me) : name(D.me) + ' → ' + name(o.user_id)) : '貸し借りなし'), h('b.num', null, due ? yen(Math.abs(due)) + '円' : '精算済み')), h('span', { 'aria-hidden': 'true' }, '›')),
+      D.ai && api.receipt && h('label.shot', null, h('span', { 'aria-hidden': 'true' }, '📷'), 'レシート', h('input', { type: 'file', id: 'shot', accept: 'image/*', 'aria-label': 'レシートを撮る', onchange: (e) => { const file = e.target.files[0]; e.target.value = ''; if (file) readReceipt(file); } })));
+  }
+  async function shrink(file) {
+    let src; try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch { const url = URL.createObjectURL(file); try { src = new Image(); src.src = url; await src.decode(); } finally { setTimeout(() => URL.revokeObjectURL(url), 5000); } }
+    const w = src.naturalWidth || src.width, hh = src.naturalHeight || src.height, k = Math.min(1, 2400 / Math.max(w, hh)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(hh * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.82).split(',')[1];
+  }
+  async function readReceipt(file, img) {
+    const r = (S.rc = { reading: true, careful: !!img }); go({ tab: 'in' });
+    try {
+      r.img = img || await shrink(file).catch(() => { throw new Error('写真を開けませんでした。撮り直してください'); });
+      const x = await api.receipt(r.img, r.careful);
+      if (S.rc !== r) return; // 途中でやめた
+      const sums = C.split(x.items, x.total, x.discount), first = (D.categories.find((c) => c.kind === 'normal' && !c.hidden) || {}).id;
+      Object.assign(r, { reading: false, store: x.store, date: x.date || today(), noDate: !x.date, total: x.total || sums.each.reduce((a, b) => a + b, 0), discount: x.discount, items: x.items.map((i) => ({ ...i, cat: cats[i.cat] ? i.cat : first, sure: i.sure && !!cats[i.cat] })), payer: D.me, forr: null, ids: {} });
+      if (S.tab === 'in') draw(); else toast('レシートを読み取りました。「入力」で確認してください');
+    } catch (e) { if (S.rc !== r) return; S.rc = null; draw(); toast(reason(e)); }
+  }
+  function viewReceipt() {
+    const r = S.rc, set = (o) => { Object.assign(r, o); draw(); }, stop = () => { S.rc = null; draw(); };
+    if (r.reading) return [h('div.form', null, h('h1', null, 'レシートを読んでいます…'), h('p', null, r.careful ? '丁寧に読み直しています。少し時間がかかります。' : '10秒ほどかかります。このままお待ちください。'), btn('.btn', 'やめる', stop))];
+    const { each, gap } = C.split(r.items, r.total, r.discount), groups = {};
+    r.items.forEach((i, n) => { if (i.cat !== 'skip' && each[n]) groups[i.cat] = (groups[i.cat] || 0) + each[n]; });
+    const gs = Object.entries(groups).sort((a, b) => b[1] - a[1]), sum = gs.reduce((a, g) => a + g[1], 0), off = Math.abs(gap) > Math.max(10, r.total * 0.02), ks = KINDS.filter(([k]) => k !== 'fixed');
+    const save = () => {
+      if (!r.date || r.date > today()) return toast('日付を選んでください');
+      const list = gs.map(([c, amount]) => ['insert', (r.ids[c] = r.ids[c] || uuid()), { spent_on: r.date, amount, category_id: c, memo: r.store.trim(), paid_by: r.payer, paid_for: r.payer === null ? null : r.forr, provisional: false }]);
+      run(async () => { await api.batch(list); S.rc = null; }, list.length + '件・' + yen(sum) + '円を記録しました', () => api.batch(list.map(([, id]) => ['remove', id, null])));
+    };
+    return [h('div.row.between', null, h('h1', null, 'レシートを確認'), btn('.btn', 'やめる', stop)),
+      off && h('div.note.peach', null, h('span.strong', null, '読み取った商品の合計が、レシートと' + yen(Math.abs(gap)) + '円ずれています'), h('span.small', null, '合計か商品の読み間違いがあるかもしれません。下の金額を確かめるか、読み直してください。')),
+      h('div.list', null, gs.map(([c, v]) => h('div.row.between.rg', null, h('span.strong', null, ico(cats[c]) + ' ' + cats[c].name), h('b.num', null, yen(v) + '円')))),
+      h('div.g2', null, h('label', null, '店の名前（メモ）', h('input', { id: 'rstore', maxlength: 60, value: r.store, oninput: (e) => { r.store = e.target.value; } })), h('label', null, '合計（税込）', h('input', { id: 'rtotal', inputmode: 'numeric', value: yen(r.total), onchange: (e) => { const n = num(e.target.value); if (n > 0 && n < 1e8) set({ total: n }); else draw(); } }))),
+      h('label', null, r.noDate ? '日付（読めなかったので今日にしています）' : '日付', h('input', { type: 'date', id: 'rdate', value: r.date, max: today(), onchange: (e) => { r.date = e.target.value; r.noDate = false; } })),
+      whoBox(r, set),
+      h('h2', null, '商品（' + r.items.length + '点）'), h('p.small', null, '費目が違うときは、右の欄で選び直してください。金額は税込に直し、合計に合わせています。'),
+      h('div.list', null, r.items.map((i, n) => h('div.ritem' + (i.sure ? '' : '.unsure') + (i.cat === 'skip' ? '.off' : ''), null, h('span', null, h('span', null, i.name), h('b.num', null, yen(each[n]) + '円')),
+        h('select', { 'aria-label': i.name + 'の費目', onchange: (e) => { i.cat = e.target.value; i.sure = true; draw(); } }, ks.map(([k, t]) => h('optgroup', { label: t }, D.categories.filter((c) => c.kind === k && (!c.hidden || c.id === i.cat)).map((c) => h('option', { value: c.id, selected: c.id === i.cat }, ico(c) + ' ' + c.name)))), h('option', { value: 'skip', selected: i.cat === 'skip' }, '記録しない'))))),
+      !r.careful && r.img && btn('.btn', 'うまく読めていないので、丁寧に読み直す', () => readReceipt(null, r.img)),
+      h('div.bar1', null, btn('.btn.big', gs.length ? gs.length + '件・' + yen(sum) + '円を記録' : '記録する商品がありません', save, { disabled: !gs.length }))];
+  }
+  const whoBox = (f, set) => h('div.who', null, h('div.pair', null, h('span.strong', null, '誰が払った？'), h('div.seg.g3', null, people().map((u) => pick('', f.payer === u, name(u), () => set({ payer: u }))), pick('', f.payer === null, '共通', () => set({ payer: null, forr: null })))),
+    f.payer !== null && h('div.pair', null, h('span.strong', null, '誰のため？'), h('div.seg.g3', null, pick('', f.forr === null, 'ふたり', () => set({ forr: null })), people().map((u) => pick('', f.forr === u, name(u), () => set({ forr: u }))))),
+    h('p.small', null, burden(f)));
   function viewIn() {
+    if (S.rc) return viewReceipt();
     const f = S.f, set = (o) => { Object.assign(f, o); draw(); }, kind = f.kind;
     const list = D.categories.filter((c) => c.kind === kind && (!c.hidden || c.id === f.cat));
     if (!list.some((c) => c.id === f.cat)) f.cat = list[0] ? list[0].id : null;
@@ -173,6 +225,7 @@
     paint();
     const karis = f.id ? [] : D.expenses.filter((e) => e.provisional), memos = f.id ? [] : often(f.cat);
     return [
+      !f.id && topRow(),
       karis.length > 0 && h('div.note.peach', null, h('span.strong', null, '仮の金額で記録中（請求が来たら直してください）'), karis.map((e) => h('div.row.between', null, h('span', null, (e.memo || cats[e.category_id].name) + '　', h('span.num', null, yen(e.amount) + '円'), kari()), btn('.btn', '確定する', () => editExpense(e), { 'aria-label': (e.memo || cats[e.category_id].name) + 'の金額を確定する' })))),
       h('div.row.between', null, btn('.icon', '‹', () => set({ date: C.addDay(f.date, -1) }), { 'aria-label': '前の日' }),
         h('label.date', null, h('span', null, (f.id ? '変更：' : f.date === today() ? '今日 ' : '') + label(f.date)), h('input', { type: 'date', id: 'date', value: f.date, max: today(), 'aria-label': '日付', onclick: (e) => { try { e.target.showPicker(); } catch { /* iPhoneでは押すだけで開く */ } }, onchange: (e) => { if (e.target.value && e.target.value <= today()) set({ date: e.target.value }); } })),
@@ -184,9 +237,7 @@
       f.adding && h('div.row', null, h('input', { id: 'newcat', class: 'grow', maxlength: 10, placeholder: '新しい費目（例：ペット）', 'aria-label': '新しい費目', value: f.newCat, oninput: (e) => { f.newCat = e.target.value; } }), btn('.btn.main', '追加', addCat), btn('.icon', '×', () => set({ adding: false }), { 'aria-label': 'やめる' })),
       h('input', { id: 'memo', maxlength: 60, placeholder: 'メモ（店名など）', 'aria-label': 'メモ', value: f.memo, oninput: (e) => { f.memo = e.target.value; } }),
       memos.length > 0 && h('div.chips', null, memos.map((m) => pick('.chip', f.memo === m, m, () => set({ memo: f.memo === m ? '' : m })))),
-      h('div.who', null, h('div.pair', null, h('span.strong', null, '誰が払った？'), h('div.seg.g3', null, people().map((u) => pick('', f.payer === u, name(u), () => set({ payer: u }))), pick('', f.payer === null, '共通', () => set({ payer: null, forr: null })))),
-        f.payer !== null && h('div.pair', null, h('span.strong', null, '誰のため？'), h('div.seg.g3', null, pick('', f.forr === null, 'ふたり', () => set({ forr: null })), people().map((u) => pick('', f.forr === u, name(u), () => set({ forr: u }))))),
-        h('p.small', null, burden(f))),
+      whoBox(f, set),
       h('div.bar1', null, go1),
       f.id && h('div.g2', null, btn('.btn', 'やめる', () => { S.f = blank(); go({ tab: 'list' }); }), btn('.btn.bad', 'この記録を削除', removeEntry))];
   }
@@ -276,7 +327,7 @@
         !p.open && h('label', null, '送った日', h('input', { id: 'pdate', type: 'date', value: p.date, max: today(), onchange: (e) => { p.date = e.target.value; } })),
         h('div.g2', null, btn('.btn', 'やめる', () => go({ pay: null })), btn('.btn.main', p.open ? '登録' : '送金を記録', save))];
     }
-    return [h('h1', null, '精算'),
+    return [h('div.row', null, btn('.icon', '‹', () => go({ tab: 'in' }), { 'aria-label': '戻る' }), h('h1', null, '精算')),
       h('div.note' + (due ? '.peach' : '.blue'), null, h('span', null, due ? '今の貸し借り' : '今の貸し借りはありません'), h('div.row.between', null, h('span.strong', null, due ? way(from, to) : '精算済み'), h('span.big.num', null, yen(amt) + '円')), h('span.small', null, due ? name(from) + 'が' + yen(amt) + '円送ると、負担がちょうど同じになります。' : '負担はちょうど同じです。')),
       btn('.btn.main', '送金を記録', () => go({ pay: { from, to, amount: amt ? yen(amt) : '', date: today() } })),
       h('h2', null, '計算のもと'),
@@ -357,7 +408,7 @@
     if (D.outsider) return message('この家計簿には登録されていません。');
     const old = app.querySelector('main'), at = old && drawn === S.tab ? old.scrollTop : 0, focus = document.activeElement && document.activeElement.id;
     const main = h('main', null, api.demo && S.tab !== 'ana' && h('div.demo', null, 'お試しモード：数字は架空で、閉じると消えます'), TABS.find((t) => t[0] === S.tab)[3]());
-    app.replaceChildren(main, h('nav', { 'aria-label': '画面' }, TABS.map(([k, n, d]) => h('button', { type: 'button', 'aria-pressed': String(S.tab === k), onclick: () => { if (S.tab === 'in' && S.f.id && k !== 'in') S.f = blank(); go({ tab: k, rec: null, set: null, pay: null, q: '' }); } }, icon(d), n))));
+    app.replaceChildren(main, h('nav', { 'aria-label': '画面' }, TABS.filter(([k]) => k !== 'pay').map(([k, n, d]) => h('button', { type: 'button', 'aria-pressed': String(S.tab === k), onclick: () => { if (S.tab === 'in' && S.f.id && k !== 'in') S.f = blank(); go({ tab: k, rec: null, set: null, pay: null, q: '' }); } }, icon(d), n))));
     main.scrollTop = at; drawn = S.tab;
     const ms = main.querySelector('.months');
     if (ms) { const w = ms.scrollWidth; if (S.mx === undefined || S.mx === null) S.mx = w; else if (S.mw && S.mw !== w) S.mx += w - S.mw; S.mw = w; ms.scrollLeft = S.mx; }

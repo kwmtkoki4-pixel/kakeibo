@@ -59,9 +59,19 @@
     return Math.trunc((a.paid - b.paid) / 2 + a.sent - a.received) || 0;
   }
 
+  // レシート：印字の金額（税抜・税込どちらでも）を、合計とぴったり合うように割り振る
+  function split(items, total, discount) {
+    const net = items.reduce((a, i) => a + i.amount, 0), gross = items.reduce((a, i) => a + i.amount * (1 + i.rate / 100), 0), goal = total || Math.round(net);
+    const far = (v) => Math.abs(v - (discount || 0) - goal), taxed = far(gross) < far(net), w = items.map((i) => (taxed ? i.amount * (1 + i.rate / 100) : i.amount)), all = taxed ? gross : net;
+    if (!(all > 0)) return { each: items.map(() => 0), gap: goal };
+    const raw = w.map((v) => v / all * goal), each = raw.map(Math.floor), left = goal - each.reduce((a, b) => a + b, 0);
+    raw.map((v, i) => [v - Math.floor(v), i]).sort((a, b) => b[0] - a[0]).slice(0, left).forEach(([, i]) => { each[i]++; });
+    return { each, gap: Math.round(goal - (all - (discount || 0))) };
+  }
+
   function csv(rows) {
     const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
     return '\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
   }
-  root.Calc = { iso, pad, addMonth, addDay, totals, sum, analyze, firstFullMonth, settlement, csv, yen, signed };
+  root.Calc = { iso, pad, addMonth, addDay, totals, sum, analyze, firstFullMonth, settlement, split, csv, yen, signed };
 })(typeof window === 'undefined' ? globalThis : window);

@@ -6,7 +6,7 @@
   // スプレッドシートとのやり取り。書き込みの返事に最新の状態が入っているので、それを次の読み込みに使う
   function gas(key) {
     const call = async (fn, ...args) => {
-      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 45000);
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), fn === 'receipt' ? 120000 : 45000);
       let out;
       try {
         // 合鍵はURLではなく本文で送る（通信の記録に残さないため）
@@ -28,6 +28,8 @@
     try { const x = JSON.parse(localStorage.getItem(PAST) || 'null'); if (x && x.k === key && okPast(x.d)) past = x.d; } catch { /* こわれた控えは使わない */ }
     return {
       demo: false, getPast,
+      receipt: (img, careful) => call('receipt', img, !!careful),
+      async batch(list) { fresh = await call('batch', list); if (past && list.some(([, , x]) => x && x.spent_on < past.since)) await getPast(); },
       past: () => (past ? { since: past.since, list: past.rows.map(([id, spent_on, c, amount, memo, by, to, kari]) => ({ id, spent_on, category_id: past.dict[c], amount, memo, paid_by: past.dict[by], paid_for: past.dict[to], provisional: !!kari })) } : null),
       last() { try { const x = JSON.parse(localStorage.getItem(SAVED) || 'null'); if (x && x.k === key && x.d && Array.isArray(x.d.expenses) && Array.isArray(x.d.members) && Array.isArray(x.d.categories)) return x.d; } catch { /* こわれた控えは使わない */ } forget(); return null; },
       async load() { if (fresh) { const d = fresh; fresh = null; return d; } return call('load'); },
